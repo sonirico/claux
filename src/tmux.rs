@@ -408,24 +408,12 @@ pub fn new_window(session: &str, dir_of: &str) -> Result<String> {
     Ok(target.trim().to_string())
 }
 
-/// New window beside `src` running a fork of its Claude session: same
-/// directory, name suffixed `~fork`, same `@agent_group`, `@agent_parent`
-/// pointing back at `src`. The fork gets its
-/// own session id, so the original keeps going untouched. With `worktree`
-/// Claude Code also gives the fork its own git worktree (`claude -w`), cut
-/// from the parent's HEAD; claux itself still never touches git. Returns the
-/// new window's target like `new_window`.
-pub fn fork_window(src: &Window, worktree: bool) -> Result<String> {
-    let Some(id) = src.transcript.as_deref().and_then(session_id) else {
-        bail!("no transcript to fork in {}", src.target);
-    };
+/// New window beside `src` named `name`: same directory, same
+/// `@agent_group`, `@agent_parent` pointing back at `src` so the tree view
+/// nests it. Returns the new window's target like `new_window`.
+fn child_window(src: &Window, name: &str) -> Result<String> {
     let target = new_window(&src.session, &src.target)?;
-    tmux(&[
-        "rename-window",
-        "-t",
-        &target,
-        &format!("{}~fork", src.name),
-    ])?;
+    tmux(&["rename-window", "-t", &target, name])?;
     if let Some(group) = &src.group {
         tmux(&["set-window-option", "-t", &target, "@agent_group", group])?;
     }
@@ -436,19 +424,51 @@ pub fn fork_window(src: &Window, worktree: bool) -> Result<String> {
         "@agent_parent",
         &src.window_id,
     ])?;
+    Ok(target)
+}
+
+/// Child window of `src` running a fork of its Claude session, named
+/// `name~fork`. The fork gets its own session id, so the original keeps
+/// going untouched. With `worktree` Claude Code also gives the fork its own
+/// git worktree (`claude -w`), cut from the parent's HEAD; claux itself
+/// still never touches git.
+pub fn fork_window(src: &Window, worktree: bool) -> Result<String> {
+    let Some(id) = src.transcript.as_deref().and_then(session_id) else {
+        bail!(
+            "no transcript to fork in {} (W opens a fresh worktree)",
+            src.target
+        );
+    };
+    let name = format!("{}~fork", src.name);
+    let target = child_window(src, &name)?;
     let mut cmd = format!("claude --resume {id} --fork-session");
     if worktree {
-        let wid = tmux(&["display-message", "-p", "-t", &target, "#{window_id}"])?;
-        cmd.push_str(&format!(" -w {}", worktree_name(&src.name, &wid)));
+        cmd.push_str(&format!(" -w {}", worktree_name(&name, &target)?));
     }
     send_line(&target, &cmd)?;
     Ok(target)
 }
 
+/// Child window of `src` running a fresh Claude session in its own git
+/// worktree (`claude -w`), named `name~wt`, waiting for the first prompt.
+pub fn worktree_window(src: &Window) -> Result<String> {
+    let name = format!("{}~wt", src.name);
+    let target = child_window(src, &name)?;
+    send_line(
+        &target,
+        &format!("claude -w {}", worktree_name(&name, &target)?),
+    )?;
+    Ok(target)
+}
+
 /// `claude -w` turns the name into a branch (`worktree-<name>`), so keep it
-/// to safe characters; the new window's id keeps two forks of one window
-/// apart.
-fn worktree_name(window: &str, window_id: &str) -> String {
+/// to safe characters; the window id keeps two worktrees of one window apart.
+fn worktree_name(window: &str, target: &str) -> Result<String> {
+    let id = tmux(&["display-message", "-p", "-t", target, "#{window_id}"])?;
+    Ok(branch_safe(window, &id))
+}
+
+fn branch_safe(window: &str, window_id: &str) -> String {
     let base: String = window
         .chars()
         .map(|c| {
@@ -460,7 +480,7 @@ fn worktree_name(window: &str, window_id: &str) -> String {
         })
         .collect();
     format!(
-        "{}-fork{}",
+        "{}-{}",
         base.trim_matches('-'),
         window_id.trim().trim_start_matches('@')
     )
@@ -476,7 +496,7 @@ fn session_id(transcript: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentState, agent_panes, key_args, parse_line, session_id, worktree_name};
+    use super::{AgentState, agent_panes, branch_safe, key_args, parse_line, session_id};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn args(code: KeyCode, mods: KeyModifiers) -> Option<Vec<String>> {
@@ -687,10 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn worktree_name_is_branch_safe_and_unique_per_window() {
-        assert_eq!(
-            worktree_name("ee~fork: fix/x", "@42\n"),
-            "ee-fork--fix-x-fork42"
-        );
+    fn branch_safe_is_branch_safe_and_unique_per_window() {
+        assert_eq!(branch_safe("ee~fork: fix/x", "@42\n"), "ee-fork--fix-x-42");
     }
 }
