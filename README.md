@@ -135,8 +135,8 @@ of every attached tmux client (`display-message`) and in its own footer.
 Waiting and stuck also beep (the system Ping sound on macOS, the
 terminal bell elsewhere); done and error do not. A finished turn shows up
 as unread instead (see `@agent_unread`): a dot next to the state icon and
-an unread count in the header. `u` selects the window that has been unread
-the longest. There are no desktop popups. Other transitions (working, compacting, idle) stay
+an unread count in the header. `u` cycles through the unread windows, oldest
+first. There are no desktop popups. Other transitions (working, compacting, idle) stay
 silent to avoid churn. Pass `--no-notify` to disable notifications entirely. Outside
 tmux claux keeps polling while you are attached with o, so the message lands
 in the status line of the session you are in. Since the fleet poll pauses
