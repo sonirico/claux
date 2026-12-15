@@ -188,16 +188,23 @@ fn parent_of(windows: &[Window], i: usize) -> Option<usize> {
         .position(|p| p.window_id == parent && p.tree_key() == w.tree_key())
 }
 
-/// Row of the window that has been unread the longest, if any.
-fn oldest_unread_row(windows: &[Window], rows: &[Row]) -> Option<usize> {
-    rows.iter()
+/// Row of the unread window after `selected`, oldest first, wrapping to the
+/// oldest. Selecting a window does not mark it read, so `u` has to cycle.
+fn next_unread_row(windows: &[Window], rows: &[Row], selected: Option<usize>) -> Option<usize> {
+    let mut unread: Vec<(u64, usize)> = rows
+        .iter()
         .enumerate()
         .filter_map(|(r, row)| match row {
             Row::Window(i) => windows[*i].unread.map(|since| (since, r)),
             Row::Header(_) => None,
         })
-        .min()
-        .map(|(_, r)| r)
+        .collect();
+    unread.sort();
+    let next = unread
+        .iter()
+        .position(|&(_, r)| Some(r) == selected)
+        .map_or(0, |p| (p + 1) % unread.len());
+    unread.get(next).map(|&(_, r)| r)
 }
 
 /// How many forks deep window `i` sits under its tree node.
@@ -930,7 +937,11 @@ fn main() -> Result<()> {
                                 }
                                 KeyCode::Char('r') => app.refresh(),
                                 KeyCode::Char('u') => {
-                                    match oldest_unread_row(&app.windows, &app.rows) {
+                                    match next_unread_row(
+                                        &app.windows,
+                                        &app.rows,
+                                        app.list.selected(),
+                                    ) {
                                         Some(r) => {
                                             app.list.select(Some(r));
                                             app.refresh_preview();
@@ -1840,25 +1851,34 @@ mod tests {
     }
 
     #[test]
-    fn oldest_unread_row_picks_the_longest_waiting() {
+    fn next_unread_row_cycles_oldest_first() {
+        type TestCase = (&'static str, Option<usize>, Option<usize>);
         let windows = [
             new_test_unread_window(1, Some(200)),
             new_test_unread_window(2, None),
             new_test_unread_window(3, Some(100)),
         ];
         let rows = build_rows(&windows, true, &HashSet::new());
+        let cases: [TestCase; 4] = [
+            ("from a read row picks the oldest", Some(2), Some(3)),
+            ("from nothing selected picks the oldest", None, Some(3)),
+            ("from the oldest moves to the next", Some(3), Some(1)),
+            ("from the newest wraps to the oldest", Some(1), Some(3)),
+        ];
 
-        let row = oldest_unread_row(&windows, &rows);
+        for (name, selected, want) in cases {
+            let row = next_unread_row(&windows, &rows, selected);
 
-        assert_eq!(row, Some(3));
+            assert_eq!(row, want, "{name}");
+        }
     }
 
     #[test]
-    fn oldest_unread_row_none_when_all_read() {
+    fn next_unread_row_none_when_all_read() {
         let windows = [new_test_unread_window(1, None)];
         let rows = build_rows(&windows, false, &HashSet::new());
 
-        let row = oldest_unread_row(&windows, &rows);
+        let row = next_unread_row(&windows, &rows, Some(0));
 
         assert_eq!(row, None);
     }
